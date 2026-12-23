@@ -20,6 +20,17 @@ async function axe(page: Page, testInfo: TestInfo, name: string): Promise<void> 
   await page.waitForLoadState('networkidle').catch(() => undefined);
   // After a client-side navigation the <title> is applied a moment after the content.
   await expect(page).toHaveTitle(/\S/);
+  // Let CSS colour transitions finish (the student nav fades its active pill over 200 ms after
+  // a client-side navigation). Otherwise axe can measure half-faded colours and report a
+  // contrast failure that the settled page doesn't have.
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a instanceof CSSTransition)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   const summary = result.violations.map((v) => ({
     id: v.id,
