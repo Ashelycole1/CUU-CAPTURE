@@ -1,5 +1,5 @@
 /** FR-REV-5 (batched once), FR-RUN-5 (dedupe), FR-AUD-1 (hash chain, append-only). */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { createStaff, createTestDb, outboxFor, type TestDb } from '../helpers/db';
 import { createSubmittedApplication, docsOf } from '../helpers/factories';
@@ -56,16 +56,25 @@ describe('batched corrections notification (FR-REV-5, PRD story 3)', () => {
 
 describe('notification dedupe (FR-RUN-5)', () => {
   it('the same dedupe key is only queued and sent once', async () => {
-    const { student } = await createSubmittedApplication(t.db);
-    const key = `reminder:${student.id}:2026-12-01:30`;
-    const first = await queueNotification(t.db, { kind: 'reminder', recipientId: student.id, dedupeKey: key, payload: { day: 30, expiry: '2026-12-01' } });
-    const second = await queueNotification(t.db, { kind: 'reminder', recipientId: student.id, dedupeKey: key, payload: { day: 30, expiry: '2026-12-01' } });
-    expect(first).toBe(true);
-    expect(second).toBe(false);
-    await Promise.all([flushNotifications(), flushNotifications()]);
-    const reminders = (await outboxFor(t.db, student.email)).filter((m) => m.kind === 'reminder');
-    expect(reminders).toHaveLength(1);
-    expect(reminders[0]!.subject).toContain('1 Dec 2026');
+    // Pin "today" to 30 days before the expiry below. Without this, the reminder turns into the
+    // "has expired" email once the real date passes 1 Dec 2026 and the subject check fails.
+    // Only Date is faked, so timers and backoff in flushNotifications behave as normal.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-01T09:00:00Z'));
+    try {
+      const { student } = await createSubmittedApplication(t.db);
+      const key = `reminder:${student.id}:2026-12-01:30`;
+      const first = await queueNotification(t.db, { kind: 'reminder', recipientId: student.id, dedupeKey: key, payload: { day: 30, expiry: '2026-12-01' } });
+      const second = await queueNotification(t.db, { kind: 'reminder', recipientId: student.id, dedupeKey: key, payload: { day: 30, expiry: '2026-12-01' } });
+      expect(first).toBe(true);
+      expect(second).toBe(false);
+      await Promise.all([flushNotifications(), flushNotifications()]);
+      const reminders = (await outboxFor(t.db, student.email)).filter((m) => m.kind === 'reminder');
+      expect(reminders).toHaveLength(1);
+      expect(reminders[0]!.subject).toContain('1 Dec 2026');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('failed sends are recorded and retried', async () => {
